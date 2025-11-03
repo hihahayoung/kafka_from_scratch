@@ -1,0 +1,1 @@
+# Storage package for partitions and logs
