@@ -67,6 +67,14 @@ class TestBroker:
                 value=f"Message {i}"
             )
 
+        # Simulate follower replication progress (required for HW to advance)
+        # In real Kafka, HW only advances when ISR members replicate the data
+        topic = broker.topic_manager.get_topic("test-topic")
+        partition = topic.get_partition(0)
+        for replica_id in partition.replicas:
+            if replica_id != partition.leader_broker:
+                partition.update_isr(replica_id, 4)  # Offset 4 = last message
+
         # Consume messages
         result = broker.consume_messages(
             topic_name="test-topic",

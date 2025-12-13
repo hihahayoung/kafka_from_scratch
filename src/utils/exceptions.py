@@ -31,3 +31,7 @@ class NotLeaderException(KafkaException):
 class ISRException(KafkaException):
     """In-sync replica error."""
     pass
+
+class NotEnoughReplicasException(KafkaException):
+    """Raised when there aren't enough in-sync replicas to accept writes."""
+    pass

@@ -1,0 +1,805 @@
+{% extends "base.html" %}
+
+{% block title %}Playground - Kafka{% endblock %}
+
+{% block extra_css %}
+<link rel="stylesheet" href="/static/css/playground.css">
+{% endblock %}
+
+{% block content %}
+<h2>Kafka Playground</h2>
+
+<!-- Topic Management -->
+<div class="card">
+    <div class="card-header">
+        <h3 class="card-title">Topic Management</h3>
+    </div>
+    <div class="form-row">
+        <label>
+            Name
+            <input type="text" id="topic-name" placeholder="my-topic">
+        </label>
+        <label>
+            Partitions
+            <select id="topic-partitions">
+                <option value="1">1</option>
+                <option value="2">2</option>
+                <option value="3" selected>3</option>
+                <option value="4">4</option>
+                <option value="5">5</option>
+            </select>
+        </label>
+        <label>
+            Replication
+            <select id="topic-replication">
+                <option value="1">1</option>
+                <option value="2">2</option>
+                <option value="3" selected>3</option>
+            </select>
+        </label>
+        <button onclick="createTopic()">Create Topic</button>
+    </div>
+    <div id="topic-list-container">
+        <p>Loading topics...</p>
+    </div>
+</div>
+
+<div class="split-layout">
+    <!-- Producer Panel -->
+    <div class="card">
+        <div class="card-header">
+            <h3 class="card-title">Producer Control</h3>
+            <button onclick="addProducer()">+ Add Producer</button>
+        </div>
+        <div id="producer-grid" class="producer-grid"></div>
+
+        <hr>
+
+        <h4>Send Message</h4>
+        <div class="form-row">
+            <label>
+                Producer
+                <select id="send-producer"></select>
+            </label>
+            <label>
+                Topic
+                <select id="send-topic"></select>
+            </label>
+        </div>
+        <div class="form-row">
+            <label>
+                Key (optional)
+                <input type="text" id="send-key" placeholder="message-key">
+            </label>
+            <label>
+                Partition (optional)
+                <select id="send-partition">
+                    <option value="">Auto</option>
+                </select>
+            </label>
+        </div>
+        <div class="form-row">
+            <label>
+                Value
+                <input type="text" id="send-value" placeholder="Hello Kafka!">
+            </label>
+            <button onclick="sendMessage()">Send</button>
+        </div>
+        <div id="send-result"></div>
+    </div>
+
+    <!-- Consumer Groups Panel -->
+    <div class="card">
+        <div class="card-header">
+            <h3 class="card-title">Consumer Groups</h3>
+        </div>
+
+        <div class="form-row">
+            <label>
+                Group ID
+                <input type="text" id="group-id" placeholder="my-group" value="my-group">
+            </label>
+            <label>
+                Topic
+                <select id="group-topic"></select>
+            </label>
+            <label>
+                Consumers
+                <select id="group-consumer-count">
+                    <option value="1">1</option>
+                    <option value="2">2</option>
+                    <option value="3" selected>3</option>
+                    <option value="4">4</option>
+                    <option value="5">5</option>
+                </select>
+            </label>
+            <button onclick="createConsumerGroup()">Create Group</button>
+        </div>
+
+        <div id="consumer-groups-container">
+            <p>No consumer groups created yet.</p>
+        </div>
+    </div>
+</div>
+
+<!-- Message Flow Visualization -->
+<div class="card">
+    <div class="card-header">
+        <h3 class="card-title">Message Flow</h3>
+    </div>
+    <div id="message-flow" class="message-flow">
+        <div id="flow-partitions"></div>
+    </div>
+</div>
+
+<!-- Consumer Viewer -->
+<div class="card">
+    <div class="card-header">
+        <h3 class="card-title">Message Viewer</h3>
+    </div>
+    <div class="form-row">
+        <label>
+            Topic
+            <select id="view-topic" onchange="updateViewPartitions()"></select>
+        </label>
+        <label>
+            Partition
+            <select id="view-partition">
+                <option value="">All</option>
+            </select>
+        </label>
+        <label>
+            Offset
+            <input type="number" id="view-offset" value="0" min="0">
+        </label>
+        <label>
+            Limit
+            <input type="number" id="view-limit" value="10" min="1" max="100">
+        </label>
+        <button onclick="fetchMessages()">Fetch</button>
+    </div>
+    <div id="messages-container">
+        <p>Select a topic and click Fetch to view messages.</p>
+    </div>
+</div>
+
+{% endblock %}
+
+{% block extra_js %}
+<script>
+    // Get API functions from global KafkaAPI object
+    const KafkaAPI = window.KafkaAPI;
+
+    // State
+    let producers = [];
+    let producerCounter = 0;
+    let topics = [];
+    let consumerGroups = {};  // groupId -> { members: [...], heartbeatIntervals: {...} }
+
+    const PRODUCER_COLORS = [
+        '#4285f4', '#ea4335', '#fbbc04', '#34a853', '#ff6d01',
+        '#46bdc6', '#7baaf7', '#f07b72', '#fdd663', '#81c995'
+    ];
+
+    // ==================== TOPICS ====================
+
+    async function refreshTopics() {
+        try {
+            topics = await KafkaAPI.listTopics();
+            updateTopicList();
+            updateTopicSelects();
+        } catch (error) {
+            console.error('Error loading topics:', error);
+        }
+    }
+
+    function updateTopicList() {
+        const container = document.getElementById('topic-list-container');
+        if (topics.length === 0) {
+            container.innerHTML = '<p>No topics yet.</p>';
+            return;
+        }
+
+        let html = '<table class="topic-table"><thead><tr><th>Name</th><th>Partitions</th><th>Actions</th></tr></thead><tbody>';
+        for (const topic of topics) {
+            html += `
+                <tr>
+                    <td>${topic.name}</td>
+                    <td>${topic.num_partitions}</td>
+                    <td><button class="outline" onclick="handleDeleteTopic('${topic.name}')">Delete</button></td>
+                </tr>
+            `;
+        }
+        html += '</tbody></table>';
+        container.innerHTML = html;
+    }
+
+    function updateTopicSelects() {
+        const selects = ['send-topic', 'group-topic', 'view-topic'];
+        for (const selectId of selects) {
+            const select = document.getElementById(selectId);
+            const currentValue = select.value;
+            select.innerHTML = topics.map(t => `<option value="${t.name}">${t.name}</option>`).join('');
+            if (currentValue && topics.find(t => t.name === currentValue)) {
+                select.value = currentValue;
+            }
+        }
+        updateSendPartitions();
+        updateViewPartitions();
+    }
+
+    async function createTopic() {
+        const name = document.getElementById('topic-name').value.trim();
+        const partitions = parseInt(document.getElementById('topic-partitions').value);
+        const replication = parseInt(document.getElementById('topic-replication').value);
+
+        if (!name) {
+            alert('Please enter a topic name');
+            return;
+        }
+
+        try {
+            await KafkaAPI.createTopic(name, partitions, replication);
+            document.getElementById('topic-name').value = '';
+            await refreshTopics();
+        } catch (error) {
+            alert('Error creating topic: ' + error.message);
+        }
+    }
+
+    async function handleDeleteTopic(name) {
+        if (!confirm(`Delete topic "${name}"?`)) return;
+        try {
+            await KafkaAPI.deleteTopic(name);
+            await refreshTopics();
+        } catch (error) {
+            alert('Error deleting topic: ' + error.message);
+        }
+    }
+
+    // ==================== PRODUCERS ====================
+
+    function addProducer() {
+        const id = ++producerCounter;
+        const name = `Producer-${String.fromCharCode(64 + id)}`;
+        const color = PRODUCER_COLORS[(id - 1) % PRODUCER_COLORS.length];
+
+        producers.push({ id, name, color, messageCount: 0 });
+        updateProducerGrid();
+        updateProducerSelect();
+    }
+
+    function removeProducer(id) {
+        producers = producers.filter(p => p.id !== id);
+        updateProducerGrid();
+        updateProducerSelect();
+    }
+
+    function updateProducerGrid() {
+        const container = document.getElementById('producer-grid');
+        if (producers.length === 0) {
+            container.innerHTML = '<p>No producers. Click "Add Producer" to create one.</p>';
+            return;
+        }
+
+        container.innerHTML = producers.map(p => `
+            <div class="producer-card" style="border-left: 4px solid ${p.color}">
+                <div class="producer-name">${p.name}</div>
+                <div class="producer-stats">${p.messageCount} messages sent</div>
+                <button class="outline small" onclick="removeProducer(${p.id})">Remove</button>
+            </div>
+        `).join('');
+    }
+
+    function updateProducerSelect() {
+        const select = document.getElementById('send-producer');
+        select.innerHTML = producers.map(p => `<option value="${p.id}">${p.name}</option>`).join('');
+    }
+
+    async function updateSendPartitions() {
+        const topicName = document.getElementById('send-topic').value;
+        const select = document.getElementById('send-partition');
+        select.innerHTML = '<option value="">Auto</option>';
+
+        if (topicName) {
+            const topic = topics.find(t => t.name === topicName);
+            if (topic) {
+                for (let i = 0; i < topic.num_partitions; i++) {
+                    select.innerHTML += `<option value="${i}">${i}</option>`;
+                }
+            }
+        }
+    }
+
+    async function sendMessage() {
+        const producerId = parseInt(document.getElementById('send-producer').value);
+        const topic = document.getElementById('send-topic').value;
+        const key = document.getElementById('send-key').value || null;
+        const partitionVal = document.getElementById('send-partition').value;
+        const partition = partitionVal !== '' ? parseInt(partitionVal) : null;
+        const value = document.getElementById('send-value').value;
+
+        if (!topic || !value) {
+            alert('Please select a topic and enter a value');
+            return;
+        }
+
+        const producer = producers.find(p => p.id === producerId);
+        if (!producer) {
+            alert('Please add a producer first');
+            return;
+        }
+
+        try {
+            const result = await KafkaAPI.produceMessage(topic, value, key, partition);
+            producer.messageCount++;
+            updateProducerGrid();
+
+            document.getElementById('send-result').innerHTML = `
+                <small class="status-healthy">Sent to partition ${result.partition} at offset ${result.offset}</small>
+            `;
+
+            // Animate message flow
+            animateMessage(producer.color, result.partition);
+
+            // Clear value field
+            document.getElementById('send-value').value = '';
+        } catch (error) {
+            document.getElementById('send-result').innerHTML = `
+                <small class="status-unhealthy">Error: ${error.message}</small>
+            `;
+        }
+    }
+
+    // ==================== CONSUMER GROUPS ====================
+
+    let consumerCounter = 0;
+
+    async function createConsumerGroup() {
+        const groupId = document.getElementById('group-id').value.trim();
+        const topic = document.getElementById('group-topic').value;
+        const consumerCount = parseInt(document.getElementById('group-consumer-count').value);
+
+        if (!groupId || !topic) {
+            alert('Please enter a group ID and select a topic');
+            return;
+        }
+
+        // Check if group already exists
+        if (consumerGroups[groupId]) {
+            alert(`Group "${groupId}" already exists. Use a different group ID or add consumers to the existing group.`);
+            return;
+        }
+
+        try {
+            // Create group structure
+            consumerGroups[groupId] = { members: [], heartbeatIntervals: {}, topic };
+
+            // Step 1: Join ALL consumers first (each join triggers rebalance)
+            const joinedMembers = [];
+            let finalGenerationId = 0;
+
+            for (let i = 0; i < consumerCount; i++) {
+                consumerCounter++;
+                const consumerId = `consumer-${consumerCounter}`;
+                const joinResponse = await KafkaAPI.joinConsumerGroup(groupId, consumerId, [topic]);
+                joinedMembers.push({
+                    memberId: joinResponse.member_id,
+                    consumerId,
+                    topic
+                });
+                finalGenerationId = joinResponse.generation_id;
+            }
+
+            // Step 2: Sync ALL consumers with the final generation
+            for (const member of joinedMembers) {
+                const syncResponse = await KafkaAPI.syncConsumerGroup(groupId, member.memberId, finalGenerationId);
+
+                const consumer = {
+                    memberId: member.memberId,
+                    generationId: finalGenerationId,
+                    assignment: syncResponse.assignment,
+                    topic: member.topic
+                };
+
+                consumerGroups[groupId].members.push(consumer);
+
+                // Start heartbeat with the correct generation
+                startHeartbeatForMember(groupId, member.memberId, finalGenerationId);
+            }
+
+            updateConsumerGroupsDisplay();
+        } catch (error) {
+            alert('Error creating consumer group: ' + error.message);
+            // Clean up on error
+            if (consumerGroups[groupId]) {
+                for (const intervalId of Object.values(consumerGroups[groupId].heartbeatIntervals)) {
+                    clearInterval(intervalId);
+                }
+                delete consumerGroups[groupId];
+            }
+        }
+    }
+
+    function startHeartbeatForMember(groupId, memberId, initialGenerationId) {
+        // Track current generation for this member (can be updated on rebalance)
+        let currentGenerationId = initialGenerationId;
+
+        // Start heartbeat (every 3 seconds)
+        const intervalId = setInterval(async () => {
+            try {
+                const response = await KafkaAPI.sendHeartbeat(groupId, memberId, currentGenerationId);
+                if (response.status === 'rebalance') {
+                    // Re-sync with the new generation to complete the rebalance
+                    const newGenerationId = response.generation_id || currentGenerationId;
+                    console.log(`Member ${memberId} needs to rebalance (gen ${currentGenerationId} -> ${newGenerationId})`);
+
+                    try {
+                        const syncResponse = await KafkaAPI.syncConsumerGroup(groupId, memberId, newGenerationId);
+                        currentGenerationId = newGenerationId;
+
+                        // Update the member's generation and assignment in our state
+                        const group = consumerGroups[groupId];
+                        if (group) {
+                            const member = group.members.find(m => m.memberId === memberId);
+                            if (member) {
+                                member.generationId = newGenerationId;
+                                member.assignment = syncResponse.assignment;
+                            }
+                        }
+                        console.log(`Member ${memberId} re-synced with generation ${newGenerationId}`);
+                        updateConsumerGroupsDisplay();
+                    } catch (syncError) {
+                        console.error(`Re-sync failed for ${memberId}:`, syncError);
+                    }
+                } else if (response.status === 'unknown_member' || response.status === 'unknown_group') {
+                    // Member was removed externally
+                    clearInterval(intervalId);
+                    delete consumerGroups[groupId]?.heartbeatIntervals[memberId];
+                } else if (response.generation_id && response.generation_id !== currentGenerationId) {
+                    // Update generation even on 'ok' if it changed
+                    currentGenerationId = response.generation_id;
+                }
+            } catch (error) {
+                console.error('Heartbeat error:', error);
+            }
+        }, 3000);  // 3 seconds heartbeat interval
+
+        consumerGroups[groupId].heartbeatIntervals[memberId] = intervalId;
+    }
+
+    async function addConsumerToGroup(groupId, topic) {
+        consumerCounter++;
+        const consumerId = `consumer-${consumerCounter}`;
+
+        // Join group - this triggers a rebalance
+        const joinResponse = await KafkaAPI.joinConsumerGroup(groupId, consumerId, [topic]);
+        const memberId = joinResponse.member_id;
+        const generationId = joinResponse.generation_id;
+
+        // Sync to get assignment
+        const syncResponse = await KafkaAPI.syncConsumerGroup(groupId, memberId, generationId);
+
+        const consumer = {
+            memberId,
+            generationId,
+            assignment: syncResponse.assignment,
+            topic
+        };
+
+        consumerGroups[groupId].members.push(consumer);
+
+        // Update all existing members' generation IDs to the new one
+        for (const existingMember of consumerGroups[groupId].members) {
+            if (existingMember.memberId !== memberId) {
+                existingMember.generationId = generationId;
+                // Note: Their heartbeats will use old generation until they restart
+                // In a real system, they'd need to resync
+            }
+        }
+
+        // Start heartbeat for the new member
+        startHeartbeatForMember(groupId, memberId, generationId);
+
+        return consumer;
+    }
+
+    async function addConsumerToExistingGroup(groupId) {
+        const group = consumerGroups[groupId];
+        if (!group) return;
+
+        try {
+            // Stop all existing heartbeats (they'll have stale generation)
+            for (const intervalId of Object.values(group.heartbeatIntervals)) {
+                clearInterval(intervalId);
+            }
+            group.heartbeatIntervals = {};
+
+            // Add the new consumer
+            const newConsumer = await addConsumerToGroup(groupId, group.topic);
+            const newGenerationId = newConsumer.generationId;
+
+            // Restart heartbeats for ALL members with new generation
+            for (const member of group.members) {
+                member.generationId = newGenerationId;
+                startHeartbeatForMember(groupId, member.memberId, newGenerationId);
+            }
+
+            updateConsumerGroupsDisplay();
+        } catch (error) {
+            alert('Error adding consumer: ' + error.message);
+        }
+    }
+
+    async function removeConsumer(groupId, memberId) {
+        try {
+            await KafkaAPI.leaveConsumerGroup(groupId, memberId);
+
+            // Stop heartbeat
+            if (consumerGroups[groupId]?.heartbeatIntervals[memberId]) {
+                clearInterval(consumerGroups[groupId].heartbeatIntervals[memberId]);
+                delete consumerGroups[groupId].heartbeatIntervals[memberId];
+            }
+
+            // Remove from state
+            if (consumerGroups[groupId]) {
+                consumerGroups[groupId].members = consumerGroups[groupId].members.filter(
+                    c => c.memberId !== memberId
+                );
+                if (consumerGroups[groupId].members.length === 0) {
+                    delete consumerGroups[groupId];
+                }
+            }
+
+            updateConsumerGroupsDisplay();
+        } catch (error) {
+            alert('Error removing consumer: ' + error.message);
+        }
+    }
+
+    async function handleRebalance(groupId) {
+        // For simplicity in the UI demo, we just refresh the display
+        // Real consumers would need to rejoin/resync, but that's complex
+        // and can cause cascading rebalances in a UI context
+        console.log(`Rebalance triggered for group ${groupId} - refreshing display`);
+
+        // Just update the display - the coordinator handles partition reassignment
+        updateConsumerGroupsDisplay();
+    }
+
+    function updateConsumerGroupsDisplay() {
+        const container = document.getElementById('consumer-groups-container');
+        const groups = Object.entries(consumerGroups);
+
+        if (groups.length === 0) {
+            container.innerHTML = '<p>No consumer groups created yet.</p>';
+            return;
+        }
+
+        let html = '';
+        for (const [groupId, group] of groups) {
+            html += `<div class="card" style="margin-top: 1rem;">
+                <div class="group-header">
+                    <h4>Group: ${groupId}</h4>
+                    <div class="group-actions">
+                        <button class="outline small" onclick="addConsumerToExistingGroup('${groupId}')">+ Add Consumer</button>
+                        <button class="outline small danger" onclick="deleteConsumerGroup('${groupId}')">Delete Group</button>
+                    </div>
+                </div>
+                <div class="group-info">
+                    <small>Topic: ${group.topic} | Members: ${group.members.length}</small>
+                </div>
+                <div class="consumer-grid">
+            `;
+
+            for (const consumer of group.members) {
+                const partitions = Object.entries(consumer.assignment || {})
+                    .map(([topic, parts]) => `${topic}: [${parts.join(', ')}]`)
+                    .join(', ');
+
+                html += `
+                    <div class="consumer-card">
+                        <div class="consumer-name">${consumer.memberId}</div>
+                        <div class="consumer-partitions">${partitions || 'No partitions'}</div>
+                        <button class="outline small" onclick="removeConsumer('${groupId}', '${consumer.memberId}')">Remove</button>
+                    </div>
+                `;
+            }
+
+            html += '</div></div>';
+        }
+
+        container.innerHTML = html;
+    }
+
+    async function deleteConsumerGroup(groupId) {
+        if (!confirm(`Delete group "${groupId}" and all its consumers?`)) return;
+
+        const group = consumerGroups[groupId];
+        if (!group) return;
+
+        try {
+            // Stop all heartbeats
+            for (const intervalId of Object.values(group.heartbeatIntervals)) {
+                clearInterval(intervalId);
+            }
+
+            // Remove all members via API
+            for (const consumer of group.members) {
+                try {
+                    await KafkaAPI.leaveConsumerGroup(groupId, consumer.memberId);
+                } catch (e) {
+                    // Ignore individual leave errors
+                }
+            }
+
+            // Clean up local state
+            delete consumerGroups[groupId];
+            updateConsumerGroupsDisplay();
+        } catch (error) {
+            alert('Error deleting group: ' + error.message);
+        }
+    }
+
+    // ==================== MESSAGE VIEWER ====================
+
+    async function updateViewPartitions() {
+        const topicName = document.getElementById('view-topic').value;
+        const select = document.getElementById('view-partition');
+        select.innerHTML = '<option value="">All</option>';
+
+        if (topicName) {
+            const topic = topics.find(t => t.name === topicName);
+            if (topic) {
+                for (let i = 0; i < topic.num_partitions; i++) {
+                    select.innerHTML += `<option value="${i}">${i}</option>`;
+                }
+            }
+        }
+    }
+
+    async function fetchMessages() {
+        const topic = document.getElementById('view-topic').value;
+        const partitionVal = document.getElementById('view-partition').value;
+        const partition = partitionVal !== '' ? parseInt(partitionVal) : null;
+        const offset = parseInt(document.getElementById('view-offset').value) || 0;
+        const limit = parseInt(document.getElementById('view-limit').value) || 10;
+
+        if (!topic) {
+            alert('Please select a topic');
+            return;
+        }
+
+        const container = document.getElementById('messages-container');
+
+        try {
+            const result = await KafkaAPI.consumeMessages(topic, offset, limit, partition);
+            const messages = result.messages || [];
+
+            if (messages.length === 0) {
+                container.innerHTML = '<p>No messages found at this offset.</p>';
+                return;
+            }
+
+            let html = `
+                <table class="messages-table">
+                    <thead>
+                        <tr>
+                            <th>Offset</th>
+                            <th>Partition</th>
+                            <th>Key</th>
+                            <th>Value</th>
+                            <th>Timestamp</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+            `;
+
+            for (const msg of messages) {
+                html += `
+                    <tr>
+                        <td>${msg.offset}</td>
+                        <td>${msg.partition}</td>
+                        <td>${msg.key || '-'}</td>
+                        <td title="${msg.value}">${msg.value}</td>
+                        <td>${new Date(msg.timestamp).toLocaleTimeString()}</td>
+                    </tr>
+                `;
+            }
+
+            html += '</tbody></table>';
+            html += `<small>High Watermark: ${result.high_watermark}</small>`;
+            container.innerHTML = html;
+        } catch (error) {
+            container.innerHTML = `<p class="error">Error: ${error.message}</p>`;
+        }
+    }
+
+    // ==================== MESSAGE FLOW ANIMATION ====================
+
+    function animateMessage(color, partition) {
+        const container = document.getElementById('message-flow');
+        const bubble = document.createElement('div');
+        bubble.className = 'message-bubble';
+        bubble.style.backgroundColor = color;
+        bubble.style.top = `${20 + partition * 40}px`;
+        bubble.style.left = '0';
+
+        container.appendChild(bubble);
+
+        // Remove after animation
+        setTimeout(() => bubble.remove(), 2000);
+    }
+
+    // ==================== INITIALIZATION ====================
+
+    async function loadExistingConsumerGroups() {
+        // Load consumer groups from the coordinator API
+        try {
+            const groups = await KafkaAPI.listConsumerGroups();
+
+            for (const groupSummary of groups) {
+                const groupId = groupSummary.group_id;
+
+                // Get full group details
+                const groupDetails = await KafkaAPI.getConsumerGroup(groupId);
+
+                // Get the topic from the first member's subscribed topics
+                const topic = groupDetails.subscribed_topics?.[0] || '';
+
+                // Initialize group in local state (without heartbeats - we're just viewing)
+                consumerGroups[groupId] = {
+                    members: [],
+                    heartbeatIntervals: {},
+                    topic: topic
+                };
+
+                // Add members and restart heartbeats
+                for (const member of (groupDetails.members || [])) {
+                    const memberId = member.member_id;
+                    const generationId = groupDetails.generation_id;
+
+                    consumerGroups[groupId].members.push({
+                        memberId: memberId,
+                        generationId: generationId,
+                        assignment: member.assigned_partitions || {},
+                        topic: topic
+                    });
+
+                    // Restart heartbeat for this member to keep it alive
+                    startHeartbeatForMember(groupId, memberId, generationId);
+                }
+            }
+
+            updateConsumerGroupsDisplay();
+        } catch (error) {
+            console.log('Could not load consumer groups:', error.message);
+        }
+    }
+
+    async function init() {
+        await refreshTopics();
+
+        // Add initial producer
+        addProducer();
+
+        // Load existing consumer groups from coordinator
+        await loadExistingConsumerGroups();
+
+        // Set up topic change handlers
+        document.getElementById('send-topic').addEventListener('change', updateSendPartitions);
+    }
+
+    document.addEventListener('DOMContentLoaded', init);
+
+    // Cleanup on page unload
+    window.addEventListener('beforeunload', () => {
+        // Stop all heartbeats
+        for (const group of Object.values(consumerGroups)) {
+            for (const intervalId of Object.values(group.heartbeatIntervals)) {
+                clearInterval(intervalId);
+            }
+        }
+    });
+</script>
+{% endblock %}

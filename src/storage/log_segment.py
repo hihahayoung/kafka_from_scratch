@@ -42,7 +42,7 @@ class LogSegment:
                 json.dump({}, f)
 
     def _load_index(self):
-        """Load index from file."""
+        """Load index from file and rebuild if necessary."""
         try:
             if os.path.exists(self.index_path):
                 with open(self.index_path, 'r') as f:
@@ -55,6 +55,60 @@ class LogSegment:
         except (json.JSONDecodeError, ValueError) as e:
             storage_logger.warning(f"Could not load index, starting fresh: {e}")
             self.index = {}
+
+        # Rebuild index from log file to ensure consistency
+        # This handles cases where the index is stale (e.g., after a crash)
+        self._rebuild_index_from_log()
+
+    def _rebuild_index_from_log(self):
+        """Rebuild the index by scanning the log file.
+
+        This ensures the index matches the actual log contents,
+        handling cases where the index is stale after a crash.
+        """
+        if not os.path.exists(self.file_path):
+            return
+
+        new_index = {}
+        max_offset = -1
+
+        try:
+            with open(self.file_path, 'rb') as f:
+                while True:
+                    file_position = f.tell()
+                    line = f.readline()
+                    if not line:
+                        break
+
+                    line_str = line.decode('utf-8').strip()
+                    if not line_str:
+                        continue
+
+                    try:
+                        data = json.loads(line_str)
+                        offset = data.get('offset')
+                        if offset is not None:
+                            # Only keep the first occurrence of each offset
+                            # (later duplicates are invalid)
+                            if offset not in new_index:
+                                new_index[offset] = file_position
+                            if offset > max_offset:
+                                max_offset = offset
+                    except json.JSONDecodeError:
+                        continue
+
+            # Update index and current_offset if we found messages
+            if new_index:
+                self.index = new_index
+                self.current_offset = max_offset + 1
+                self._save_index()
+                storage_logger.info(
+                    f"Rebuilt index from log: {len(new_index)} entries, "
+                    f"current_offset={self.current_offset}"
+                )
+
+        except Exception as e:
+            storage_logger.error(f"Error rebuilding index from log: {e}")
 
     def _save_index(self):
         """Save index to file."""
@@ -88,9 +142,8 @@ class LogSegment:
                 # Update size
                 self.size = f.tell()
 
-            # Save index periodically (every 10 messages)
-            if self.current_offset % 10 == 0:
-                self._save_index()
+            # Always save index after append to ensure durability
+            self._save_index()
 
             offset = self.current_offset
             self.current_offset += 1

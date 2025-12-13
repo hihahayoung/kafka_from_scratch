@@ -1,17 +1,29 @@
 """Flask API endpoints for the broker."""
 
-from flask import Flask, jsonify, request
+import os
+import json
+import time
+import queue
+from flask import Flask, jsonify, request, render_template, Response, redirect, url_for
 from flask_restx import Api, Resource, fields, Namespace
 from flask_cors import CORS
 from src.broker.broker import Broker
 from src.utils.exceptions import (
     TopicNotFoundException,
     PartitionNotFoundException,
-    NotLeaderException
+    NotLeaderException,
+    NotEnoughReplicasException
 )
 
-# Create Flask app
-app = Flask(__name__)
+# Get the project root directory
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+# Create Flask app with frontend paths
+app = Flask(
+    __name__,
+    static_folder=os.path.join(PROJECT_ROOT, 'frontend', 'static'),
+    template_folder=os.path.join(PROJECT_ROOT, 'frontend', 'templates')
+)
 CORS(app)
 
 # Initialize Flask-RESTX
@@ -26,6 +38,7 @@ api = Api(
 # Create namespaces
 topics_ns = api.namespace('api/v1/topics', description='Topic operations')
 brokers_ns = api.namespace('api/v1/brokers', description='Broker operations')
+consumer_groups_ns = api.namespace('api/v1/consumer-groups', description='Consumer group operations')
 internal_ns = api.namespace('internal', description='Internal replication APIs')
 
 # Define models for Swagger
@@ -40,6 +53,10 @@ topic_model = api.model('Topic', {
     'name': fields.String(description='Topic name', required=True),
     'num_partitions': fields.Integer(description='Number of partitions', default=1),
     'replication_factor': fields.Integer(description='Replication factor', default=3)
+})
+
+offset_commit_model = api.model('OffsetCommit', {
+    'offsets': fields.Raw(description='Offsets to commit: {topic: {partition: offset}}', required=True)
 })
 
 # Global broker instance (will be set in create_app)
@@ -129,6 +146,8 @@ class TopicMessages(Resource):
             return {'error': str(e)}, 404
         except NotLeaderException as e:
             return {'error': str(e)}, 503
+        except NotEnoughReplicasException as e:
+            return {'error': str(e)}, 503
         except Exception as e:
             return {'error': str(e)}, 500
 
@@ -204,6 +223,59 @@ class BrokerHealth(Resource):
         if broker_id == broker.broker_id:
             return {'status': 'healthy', 'broker_id': broker_id}
         return {'error': 'Broker not found'}, 404
+
+# Consumer Group Offset endpoints
+@consumer_groups_ns.route('/<string:group_id>/offsets')
+@consumer_groups_ns.param('group_id', 'Consumer group ID')
+class ConsumerGroupOffsets(Resource):
+    @consumer_groups_ns.doc('commit_offsets')
+    @consumer_groups_ns.expect(offset_commit_model)
+    def post(self, group_id):
+        """Commit offsets for a consumer group."""
+        try:
+            data = request.get_json()
+            offsets = data.get('offsets', {})
+            broker.commit_offsets(group_id, offsets)
+            return {'status': 'committed', 'group_id': group_id}
+        except Exception as e:
+            return {'error': str(e)}, 500
+
+    @consumer_groups_ns.doc('fetch_offsets')
+    @consumer_groups_ns.param('topics', 'Comma-separated list of topics', type='string')
+    def get(self, group_id):
+        """Fetch committed offsets for a consumer group."""
+        try:
+            topics_param = request.args.get('topics')
+            if topics_param:
+                topics = [t.strip() for t in topics_param.split(',')]
+                offsets = broker.fetch_offsets_for_topics(group_id, topics)
+            else:
+                offsets = broker.fetch_all_offsets(group_id)
+            return {'group_id': group_id, 'offsets': offsets}
+        except Exception as e:
+            return {'error': str(e)}, 500
+
+    @consumer_groups_ns.doc('delete_offsets')
+    def delete(self, group_id):
+        """Delete all offsets for a consumer group."""
+        try:
+            broker.delete_group_offsets(group_id)
+            return {'status': 'deleted', 'group_id': group_id}
+        except Exception as e:
+            return {'error': str(e)}, 500
+
+
+@consumer_groups_ns.route('')
+class ConsumerGroupList(Resource):
+    @consumer_groups_ns.doc('list_consumer_groups')
+    def get(self):
+        """List all consumer groups with stored offsets."""
+        try:
+            groups = broker.list_consumer_groups()
+            return {'groups': groups}
+        except Exception as e:
+            return {'error': str(e)}, 500
+
 
 # Internal replication endpoints
 @internal_ns.route('/replicate/<string:topic>/<int:partition>')
@@ -290,6 +362,124 @@ class HealthCheck(Resource):
 def health_check():
     """Health check endpoint."""
     return {'status': 'healthy', 'broker_id': broker.broker_id if broker else None}
+
+
+# ============================================
+# Frontend Routes
+# ============================================
+
+@app.route('/')
+def index():
+    """Redirect to dashboard."""
+    return redirect(url_for('dashboard'))
+
+
+@app.route('/dashboard')
+def dashboard():
+    """Render dashboard page."""
+    return render_template('dashboard.html')
+
+
+@app.route('/playground')
+def playground():
+    """Render playground page."""
+    return render_template('playground.html')
+
+
+# ============================================
+# Cluster Status API (for frontend)
+# ============================================
+
+@app.route('/api/v1/cluster/status')
+def cluster_status():
+    """Get aggregated cluster status for frontend."""
+    import requests
+    from config.cluster_config import CLUSTER_CONFIG
+
+    brokers_status = []
+    all_topics = {}
+
+    # Check each broker
+    for broker_id in CLUSTER_CONFIG.brokers:
+        broker_url = f"http://localhost:{5001 + broker_id}"
+        broker_info = {
+            'broker_id': broker_id,
+            'url': broker_url,
+            'status': 'offline',
+            'topics': []
+        }
+
+        try:
+            response = requests.get(f"{broker_url}/internal/check-health", timeout=2)
+            if response.status_code == 200:
+                data = response.json()
+                broker_info['status'] = 'online'
+                broker_info['topics'] = data.get('topics', [])
+
+                # Aggregate topic info
+                for topic_data in data.get('topics', []):
+                    topic_name = topic_data.get('name')
+                    if topic_name and topic_name not in all_topics:
+                        all_topics[topic_name] = topic_data
+        except Exception:
+            pass
+
+        brokers_status.append(broker_info)
+
+    return jsonify({
+        'brokers': brokers_status,
+        'topics': list(all_topics.values()),
+        'timestamp': time.time()
+    })
+
+
+# SSE endpoint for real-time updates
+sse_clients = []
+
+@app.route('/api/v1/stream/cluster')
+def stream_cluster():
+    """SSE endpoint for real-time cluster updates."""
+    def generate():
+        client_queue = queue.Queue()
+        sse_clients.append(client_queue)
+
+        try:
+            # Send initial status
+            yield f"data: {json.dumps({'type': 'connected', 'broker_id': broker.broker_id if broker else None})}\n\n"
+
+            while True:
+                try:
+                    # Wait for new data or timeout
+                    message = client_queue.get(timeout=5)
+                    yield f"data: {json.dumps(message)}\n\n"
+                except queue.Empty:
+                    # Send heartbeat
+                    yield f"data: {json.dumps({'type': 'heartbeat', 'timestamp': time.time()})}\n\n"
+        except GeneratorExit:
+            pass
+        finally:
+            if client_queue in sse_clients:
+                sse_clients.remove(client_queue)
+
+    return Response(
+        generate(),
+        mimetype='text/event-stream',
+        headers={
+            'Cache-Control': 'no-cache',
+            'Connection': 'keep-alive',
+            'X-Accel-Buffering': 'no'
+        }
+    )
+
+
+def broadcast_sse(message):
+    """Broadcast message to all SSE clients."""
+    for client_queue in sse_clients[:]:  # Copy to avoid modification during iteration
+        try:
+            client_queue.put_nowait(message)
+        except queue.Full:
+            pass
+
 
 # Error handlers
 @app.errorhandler(404)

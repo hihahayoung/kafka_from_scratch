@@ -1,91 +1,95 @@
 # Kafka-like Message Broker
 
-A simplified implementation of Apache Kafka's core concepts including topics, partitions, producers, consumers, and replication.
+A simplified implementation of Apache Kafka's core concepts including topics, partitions, producers, consumers, leader-follower replication, consumer groups, and a web frontend for monitoring and testing.
 
 ## Features
 
-- **Multiple Brokers**: 3-broker cluster running on ports 5001, 5002, 5003
+- **3-Broker Cluster**: Running on ports 5001, 5002, 5003 with automatic leader election
 - **Topics & Partitions**: Configurable topics with multiple partitions
-- **Replication**: Leader-follower replication with configurable replication factor
-- **Producer/Consumer APIs**: RESTful APIs for producing and consuming messages
-- **ISR Tracking**: In-Sync Replica tracking for data consistency
-- **High Watermark**: Ensures consumers only see committed data
-- **Offset Management**: Sequential offset tracking for message ordering
-- **Swagger Documentation**: Interactive API documentation at `/swagger`
-- **Append-only Log Storage**: Persistent message storage with log segments
+- **Leader-Follower Replication**: Configurable replication factor with ISR tracking and follower offset monitoring
+- **High Watermark**: Calculated as minimum offset across all ISR members - consumers only see fully replicated data
+- **Min ISR Enforcement**: Writes rejected when in-sync replicas fall below threshold (configurable `min.insync.replicas`)
+- **Consumer Group Coordinator**: Independent service (port 6001) managing consumer groups with automatic partition assignment and rebalancing
+- **Web Frontend**: Dashboard for monitoring and Playground for interactive testing (port 3000)
+- **Producer/Consumer APIs**: RESTful APIs with Swagger documentation
+- **Offset Management**: Sequential offset tracking and consumer group offset commits
+- **Append-only Log Storage**: Persistent message storage with log segments and index files
+- **Fault Tolerance**: Automatic leader election, broker recovery, and ISR-based consistency guarantees
 
 ## Architecture
 
 ```
-┌─────────────┐     ┌─────────────┐     ┌─────────────┐
-│  Broker 0   │     │  Broker 1   │     │  Broker 2   │
-│  Port 5001  │     │  Port 5002  │     │  Port 5003  │
-└─────────────┘     └─────────────┘     └─────────────┘
-       │                   │                   │
-       └───────────────────┴───────────────────┘
-                           │
-                    ┌──────────────┐
-                    │   Topics     │
-                    ├──────────────┤
-                    │  Partitions  │
-                    ├──────────────┤
-                    │ Replication  │
-                    └──────────────┘
+┌─────────────────────────────────────────────────────────────────────┐
+│                         Web Frontend (3000)                         │
+│                    Dashboard  |  Playground                         │
+└─────────────────────────────────────────────────────────────────────┘
+                                    │
+        ┌───────────────────────────┴───────────────────────────┐
+        │                                                       │
+        ▼                                                       ▼
+┌───────────────────────────────────────────┐     ┌─────────────────────────┐
+│              Broker Cluster               │     │  Consumer Group         │
+│  ┌─────────┐  ┌─────────┐  ┌─────────┐    │     │  Coordinator (6001)     │
+│  │Broker 0 │  │Broker 1 │  │Broker 2 │    │     │                         │
+│  │  5001   │  │  5002   │  │  5003   │    │     │  - Group Management     │
+│  └─────────┘  └─────────┘  └─────────┘    │     │  - Partition Assignment │
+│       │           │           │           │     │  - Heartbeat Monitoring │
+│       └───────────┴───────────┘           │     │  - Rebalancing          │
+│              Replication                  │     └─────────────────────────┘
+└───────────────────────────────────────────┘
 ```
 
-## Setup
+## Quick Start
 
-### 1. Create Virtual Environment
+### Setup
 
 ```bash
-# Create virtual environment
+# Create and activate virtual environment
 python3 -m venv venv
+source venv/bin/activate  # On Windows: venv\Scripts\activate
 
-# Activate virtual environment
-# On macOS/Linux:
-source venv/bin/activate
-# On Windows:
-venv\Scripts\activate
-```
-
-### 2. Install Dependencies
-
-```bash
+# Install dependencies
 pip install -r requirements.txt
 ```
 
-## Running the Cluster
+### Running All Services
 
-### Start All Brokers
+Run each command in a separate terminal:
 
 ```bash
+# Terminal 1: Start the 3-broker cluster
 python run_cluster.py
+
+# Terminal 2: Start the Consumer Group Coordinator
+python run_consumer_group.py
+
+# Terminal 3: Start the Web Frontend
+python run_frontend.py
 ```
 
-This will:
-- Start 3 broker instances on ports 5001, 5002, 5003
-- Display cluster information and example commands
-- Show URLs for Swagger documentation
+### Access Points
 
-### Individual Broker (for testing)
+| Service | URL | Description |
+|---------|-----|-------------|
+| Dashboard | http://localhost:3000/dashboard | Cluster monitoring |
+| Playground | http://localhost:3000/playground | Interactive testing |
+| Broker 0 Swagger | http://localhost:5001/swagger | API documentation |
+| Broker 1 Swagger | http://localhost:5002/swagger | API documentation |
+| Broker 2 Swagger | http://localhost:5003/swagger | API documentation |
+| Coordinator Swagger | http://localhost:6001/swagger | Consumer group API docs |
+
+### Run Individual Broker (for testing)
 
 ```bash
-# Run a single broker (broker_id: 0, 1, or 2)
-python src/broker/app.py 0
+python src/broker/app.py <broker_id>  # broker_id: 0, 1, or 2
 ```
 
 ## API Usage
 
-### Swagger Documentation
-
-Once the cluster is running, access Swagger UI at:
-- Broker 0: http://localhost:5001/swagger
-- Broker 1: http://localhost:5002/swagger
-- Broker 2: http://localhost:5003/swagger
-
-### Create a Topic
+### Topic Management
 
 ```bash
+# Create a topic
 curl -X POST http://localhost:5001/api/v1/topics \
   -H "Content-Type: application/json" \
   -d '{
@@ -93,12 +97,21 @@ curl -X POST http://localhost:5001/api/v1/topics \
     "num_partitions": 3,
     "replication_factor": 3
   }'
+
+# List all topics
+curl http://localhost:5001/api/v1/topics
+
+# Get topic metadata
+curl http://localhost:5001/api/v1/topics/test-topic
+
+# Delete topic
+curl -X DELETE http://localhost:5001/api/v1/topics/test-topic
 ```
 
 ### Produce Messages
 
 ```bash
-# Simple message
+# Simple message (partition auto-assigned via key hash or round-robin)
 curl -X POST http://localhost:5001/api/v1/topics/test-topic/messages \
   -H "Content-Type: application/json" \
   -d '{
@@ -111,7 +124,6 @@ curl -X POST http://localhost:5001/api/v1/topics/test-topic/messages \
   -H "Content-Type: application/json" \
   -d '{
     "value": "Partition 0 message",
-    "key": "key-1",
     "partition": 0
   }'
 
@@ -127,275 +139,148 @@ curl -X POST http://localhost:5001/api/v1/topics/test-topic/messages \
 ### Consume Messages
 
 ```bash
-# Consume from beginning
+# Consume from all partitions
 curl "http://localhost:5001/api/v1/topics/test-topic/messages?offset=0&limit=10"
 
 # Consume from specific partition
 curl "http://localhost:5001/api/v1/topics/test-topic/partitions/0/messages?offset=0&limit=5"
-
-# Consume with specific offset
-curl "http://localhost:5001/api/v1/topics/test-topic/messages?offset=5&limit=10"
-```
-
-### Topic Management
-
-```bash
-# List all topics
-curl http://localhost:5001/api/v1/topics
-
-# Get topic metadata
-curl http://localhost:5001/api/v1/topics/test-topic
-
-# Delete topic
-curl -X DELETE http://localhost:5001/api/v1/topics/test-topic
 ```
 
 ### Broker Health
 
 ```bash
 # Check broker health
-curl http://localhost:5001/api/v1/brokers/0/health
+curl http://localhost:5001/health
 
 # List brokers
 curl http://localhost:5001/api/v1/brokers
 ```
 
-## Testing Scenarios
+## Consumer Group Coordinator
 
-### 1. Basic Producer-Consumer Flow
+The Consumer Group Coordinator (port 6001) manages consumer groups independently of the brokers, providing:
 
-```bash
-# Terminal 1: Start the cluster
-python run_cluster.py
+- **Group Membership**: Join/leave consumer groups
+- **Partition Assignment**: Automatic partition assignment using range or round-robin strategy
+- **Heartbeat Monitoring**: Detects dead consumers (60s session timeout, 3s heartbeat interval)
+- **Rebalancing**: Triggered when consumers join/leave or heartbeat expires
 
-# Terminal 2: Create topic
-curl -X POST http://localhost:5001/api/v1/topics \
-  -H "Content-Type: application/json" \
-  -d '{"name": "demo-topic", "num_partitions": 3, "replication_factor": 3}'
-
-# Produce 10 messages
-for i in {1..10}; do
-  curl -X POST http://localhost:5001/api/v1/topics/demo-topic/messages \
-    -H "Content-Type: application/json" \
-    -d "{\"value\": \"Message $i\", \"key\": \"key-$i\"}"
-done
-
-# Consume messages
-curl "http://localhost:5001/api/v1/topics/demo-topic/messages?offset=0&limit=20"
-```
-
-### 2. Testing Partition Distribution
+### Consumer Group API
 
 ```bash
-# Create a topic with 3 partitions
-curl -X POST http://localhost:5001/api/v1/topics \
+# Join a consumer group
+curl -X POST http://localhost:6001/api/v1/groups/my-group/join \
   -H "Content-Type: application/json" \
-  -d '{"name": "partitioned-topic", "num_partitions": 3}'
+  -d '{
+    "consumer_id": "consumer-1",
+    "topics": ["test-topic"]
+  }'
 
-# Send messages to different partitions
-curl -X POST http://localhost:5001/api/v1/topics/partitioned-topic/messages \
+# Sync to get partition assignment (after join)
+curl -X POST http://localhost:6001/api/v1/groups/my-group/sync \
   -H "Content-Type: application/json" \
-  -d '{"value": "Partition 0", "partition": 0}'
+  -d '{
+    "member_id": "consumer-1-abc12345",
+    "generation_id": 1
+  }'
 
-curl -X POST http://localhost:5002/api/v1/topics/partitioned-topic/messages \
+# Send heartbeat
+curl -X POST http://localhost:6001/api/v1/groups/my-group/heartbeat \
   -H "Content-Type: application/json" \
-  -d '{"value": "Partition 1", "partition": 1}'
+  -d '{
+    "member_id": "consumer-1-abc12345",
+    "generation_id": 1
+  }'
 
-curl -X POST http://localhost:5003/api/v1/topics/partitioned-topic/messages \
+# Leave a group
+curl -X POST http://localhost:6001/api/v1/groups/my-group/leave \
   -H "Content-Type: application/json" \
-  -d '{"value": "Partition 2", "partition": 2}'
+  -d '{"member_id": "consumer-1-abc12345"}'
 
-# Read from each partition
-curl "http://localhost:5001/api/v1/topics/partitioned-topic/partitions/0/messages?offset=0"
-curl "http://localhost:5002/api/v1/topics/partitioned-topic/partitions/1/messages?offset=0"
-curl "http://localhost:5003/api/v1/topics/partitioned-topic/partitions/2/messages?offset=0"
+# List all consumer groups
+curl http://localhost:6001/api/v1/groups
+
+# Get group details
+curl http://localhost:6001/api/v1/groups/my-group
+
+# Delete a group (force removes all members)
+curl -X DELETE http://localhost:6001/api/v1/groups/my-group
 ```
 
-### 3. Testing Replication
+### Consumer Group Flow
 
-The replication happens automatically between leader and followers. To observe:
+1. **Join**: Consumer sends join request with consumer_id and topics → receives member_id, generation_id, leader_id
+2. **Sync**: Consumer syncs to get partition assignment from coordinator
+3. **Heartbeat**: Consumer sends heartbeats every 3 seconds (session timeout: 60 seconds)
+4. **Rebalance**: When consumers join/leave, coordinator triggers rebalance and consumers must re-sync
 
-1. Create a topic and produce messages
-2. Check the data directories to see replication:
+### GroupConsumer Python Client
 
-```bash
-# Check leader partition (writes new messages)
-ls -la data/broker_0/topics/test-topic/partition_0/
+```python
+from src.core.group_consumer import GroupConsumer
 
-# Check follower partitions (replicated log files)
-ls -la data/broker_1/topics/test-topic/partition_0/
-ls -la data/broker_2/topics/test-topic/partition_0/
+# Create consumer with group management
+consumer = GroupConsumer(
+    group_id='my-group',
+    consumer_id='consumer-1',
+    coordinator_url='http://localhost:6001',
+    broker_urls=['http://localhost:5001', 'http://localhost:5002', 'http://localhost:5003'],
+    auto_commit=True,
+    auto_commit_interval_ms=5000
+)
 
-# All brokers should have the same log files with replicated data
-# Leader writes new messages, followers fetch and append them
+# Subscribe to topics (joins group and gets partition assignment)
+consumer.subscribe(['test-topic'])
+
+# Poll for messages
+while True:
+    records = consumer.poll(timeout_ms=1000, max_messages=100)
+    for record in records:
+        print(f"Offset {record.offset}: {record.value}")
+
+    # Manual commit (if auto_commit=False)
+    # consumer.commit()
+
+# Clean up (leaves group, commits final offsets)
+consumer.close()
 ```
 
-### 4. Testing High Watermark
+### Partition Callbacks
 
-The high watermark ensures consumers only see committed (replicated) data:
+```python
+def on_assigned(assignment):
+    print(f"Partitions assigned: {assignment}")
 
-```bash
-# Produce messages
-curl -X POST http://localhost:5001/api/v1/topics/test-topic/messages \
-  -H "Content-Type: application/json" \
-  -d '{"value": "Test message"}'
+def on_revoked(assignment):
+    print(f"Partitions revoked: {assignment}")
 
-# Consume - will only see messages up to high watermark
-curl "http://localhost:5001/api/v1/topics/test-topic/messages?offset=0"
+consumer.set_partition_callbacks(
+    on_assigned=on_assigned,
+    on_revoked=on_revoked
+)
 ```
 
-### 5. Testing Offset Management
+## Web Frontend
 
-```bash
-# Produce messages with keys for ordering
-for i in {1..5}; do
-  curl -X POST http://localhost:5001/api/v1/topics/test-topic/messages \
-    -H "Content-Type: application/json" \
-    -d "{\"value\": \"Ordered message $i\", \"key\": \"order\"}"
-  sleep 1
-done
+The frontend runs independently on port 3000, so it stays up even if brokers restart.
 
-# Consume from different offsets
-curl "http://localhost:5001/api/v1/topics/test-topic/messages?offset=0&limit=2"
-curl "http://localhost:5001/api/v1/topics/test-topic/messages?offset=2&limit=2"
-curl "http://localhost:5001/api/v1/topics/test-topic/messages?offset=4&limit=2"
-```
+### Dashboard Features
 
-## Manual Error Testing & Recovery
+- **Broker Health**: Real-time status of all 3 brokers
+- **Topics Overview**: List of topics with partition count and replication factor
+- **Partition Details**: Leader, replicas, ISR, high watermark, and LEO for each partition
+- **Consumer Groups**: List of groups with state, member count, and generation
+- **Group Details**: Member list, partition assignments, and consumed messages
 
-Here are simple manual tests to see how the system handles errors and recovers:
+### Playground Features
 
-### Test 1: Leader Broker Failure and Automatic Failover
-This test shows automatic leader election when the leader broker fails.
+- **Topic Management**: Create/delete topics with configurable partitions
+- **Producer Control**: Add/remove color-coded producers, send messages with key/partition routing
+- **Consumer Groups**: Create groups, add/remove consumers, watch partition rebalancing in real-time
+- **Message Flow**: Visual animation of message routing to partitions
+- **Message Viewer**: Fetch and display messages from any topic/partition with offset control
 
-```bash
-# Terminal 1: Start all brokers
-python run_cluster.py
-
-# Terminal 2: Create a topic
-curl -X POST http://localhost:5001/topics \
-  -H "Content-Type: application/json" \
-  -d '{"name": "test-topic", "num_partitions": 1, "replication_factor": 3}'
-
-# Check which broker is the leader (look for "leader" field)
-curl http://localhost:5001/topics/test-topic
-# Example response: {"partitions": {"0": {"leader": 0, "replicas": [0, 1, 2], "isr": [0]}}}
-
-# Produce messages to the LEADER broker (if leader is 0, use port 5001)
-curl -X POST http://localhost:5001/topics/test-topic/messages \
-  -H "Content-Type: application/json" \
-  -d '{"value": "message-1"}'
-
-# Try producing to a non-leader broker (should fail)
-curl -X POST http://localhost:5002/topics/test-topic/messages \
-  -H "Content-Type: application/json" \
-  -d '{"value": "message-2"}'
-# Should return error: "Broker 1 is not the leader..."
-
-# Terminal 1: Kill the leader broker
-# If leader is broker 0, kill the process running on port 5001
-# Press Ctrl+C to stop all brokers, then restart only brokers 1 and 2:
-python src/broker/app.py 1  # In terminal 3
-python src/broker/app.py 2  # In terminal 4
-
-# Wait 10-15 seconds for automatic leader election
-
-# Terminal 2: Check new leader (one of the remaining brokers should be elected)
-curl http://localhost:5002/topics/test-topic
-# Should show new leader (1 or 2)
-
-# Produce to the NEW leader broker
-curl -X POST http://localhost:5002/topics/test-topic/messages \
-  -H "Content-Type: application/json" \
-  -d '{"value": "after-failover"}'
-
-# Consume messages - all data should be available
-curl http://localhost:5002/topics/test-topic/messages?offset=0
-```
-
-### Test 2: Invalid Operations
-Test error handling with invalid requests.
-
-```bash
-# Start all brokers
-python run_cluster.py
-
-# Try to produce to non-existent topic
-curl -X POST http://localhost:5001/topics/nonexistent/messages \
-  -H "Content-Type: application/json" \
-  -d '{"value": "test"}'
-# Should return error: Topic not found
-
-# Create topic with invalid replication factor (more than brokers)
-curl -X POST http://localhost:5001/topics \
-  -H "Content-Type: application/json" \
-  -d '{"name": "invalid-topic", "num_partitions": 1, "replication_factor": 5}'
-# Should handle gracefully
-
-# Produce without required 'value' field
-curl -X POST http://localhost:5001/topics/test-topic/messages \
-  -H "Content-Type: application/json" \
-  -d '{}'
-# Should return error about missing value
-```
-
-### Quick Test Commands
-
-```bash
-# Start cluster
-python run_cluster.py
-
-# Create topic
-curl -X POST http://localhost:5001/topics \
-  -H "Content-Type: application/json" \
-  -d '{"name": "my-topic", "num_partitions": 1, "replication_factor": 3}'
-
-# Produce message
-curl -X POST http://localhost:5001/topics/my-topic/messages \
-  -H "Content-Type: application/json" \
-  -d '{"value": "hello kafka"}'
-
-# Consume messages
-curl http://localhost:5001/topics/my-topic/messages?offset=0
-
-# Check topic metadata
-curl http://localhost:5001/topics/my-topic
-
-# Check broker health
-curl http://localhost:5001/health
-
-# List all topics
-curl http://localhost:5001/topics
-```
-
-## Running Tests
-
-### Run All Tests
-
-```bash
-pytest
-```
-
-### Run Specific Test Files
-
-```bash
-# Test storage components
-pytest tests/unit/test_storage.py -v
-
-# Test broker functionality
-pytest tests/unit/test_broker.py -v
-
-# Test message components
-pytest tests/unit/test_message.py -v
-```
-
-### Run with Coverage
-
-```bash
-pytest --cov=src tests/
-```
-
-## Using Python Client
+## Using Python Client (Without Consumer Groups)
 
 ```python
 from src.core.producer import Producer
@@ -414,7 +299,7 @@ result = producer.send(
     value="Hello from Python client!",
     key="python-key"
 )
-print(f"Sent message to offset {result['offset']}")
+print(f"Sent message to partition {result['partition']} at offset {result['offset']}")
 
 # Initialize consumer
 consumer = Consumer(broker_urls=[
@@ -438,58 +323,130 @@ producer.close()
 consumer.close()
 ```
 
-## Data Storage
+## Testing
 
-The system stores data in the following structure:
+```bash
+# Run all tests
+pytest
+
+# Run specific test file
+pytest tests/unit/test_message.py -v
+pytest tests/unit/test_storage.py -v
+pytest tests/unit/test_broker.py -v
+pytest tests/unit/test_replication.py -v
+pytest tests/test_error_recovery.py -v
+
+# Run tests with coverage
+pytest --cov=src tests/
+```
+
+## Data Storage
 
 ```
 data/
 ├── broker_0/
-│   └── topics/
-│       └── {topic_name}/
-│           └── partition_{n}/
-│               ├── 00000000000000000000.log    # Append-only log file
-│               ├── 00000000000000000000.index  # Offset index
-│               └── metadata.json               # Partition metadata
+│   ├── topics/
+│   │   └── {topic_name}/
+│   │       └── partition_{n}/
+│   │           ├── 00000000000000000000.log    # Append-only log file
+│   │           ├── 00000000000000000000.index  # Offset index
+│   │           └── metadata.json               # Partition metadata
+│   └── consumer_offsets/
+│       └── {group_id}.json                     # Committed offsets
 ├── broker_1/
 └── broker_2/
+```
+
+## Configuration
+
+- `config/broker_config.py`: Per-broker settings (ports, data dirs, replication intervals)
+- `config/cluster_config.py`: Cluster-wide settings (default replication factor, min ISR)
+- `config/consumer_group_config.py`: Coordinator settings (session timeout, heartbeat interval, assignment strategy)
+
+## Testing Scenarios
+
+### 1. Basic Producer-Consumer Flow
+
+```bash
+# Create topic and produce messages
+curl -X POST http://localhost:5001/api/v1/topics \
+  -H "Content-Type: application/json" \
+  -d '{"name": "demo-topic", "num_partitions": 3, "replication_factor": 3}'
+
+for i in {1..10}; do
+  curl -X POST http://localhost:5001/api/v1/topics/demo-topic/messages \
+    -H "Content-Type: application/json" \
+    -d "{\"value\": \"Message $i\", \"key\": \"key-$i\"}"
+done
+
+# Consume messages
+curl "http://localhost:5001/api/v1/topics/demo-topic/messages?offset=0&limit=20"
+```
+
+### 2. Consumer Group Rebalancing
+
+```bash
+# Create a topic
+curl -X POST http://localhost:5001/api/v1/topics \
+  -H "Content-Type: application/json" \
+  -d '{"name": "group-topic", "num_partitions": 6, "replication_factor": 3}'
+
+# Join 3 consumers to a group (each gets 2 partitions with range strategy)
+for i in 1 2 3; do
+  curl -X POST http://localhost:6001/api/v1/groups/test-group/join \
+    -H "Content-Type: application/json" \
+    -d "{\"consumer_id\": \"consumer-$i\", \"topics\": [\"group-topic\"]}"
+done
+
+# Check group details to see partition assignment
+curl http://localhost:6001/api/v1/groups/test-group
+```
+
+### 3. Leader Failover
+
+```bash
+# Start cluster and create topic
+python run_cluster.py
+
+curl -X POST http://localhost:5001/api/v1/topics \
+  -H "Content-Type: application/json" \
+  -d '{"name": "failover-topic", "num_partitions": 1, "replication_factor": 3}'
+
+# Check leader
+curl http://localhost:5001/api/v1/topics/failover-topic
+
+# Kill leader broker (Ctrl+C on cluster, then restart only non-leader brokers)
+# New leader will be elected automatically
+
+# Verify new leader
+curl http://localhost:5002/api/v1/topics/failover-topic
 ```
 
 ## Troubleshooting
 
 ### Port Already in Use
 
-If you get "Address already in use" error:
-
 ```bash
 # Find and kill processes using the ports
-lsof -i :5001
-lsof -i :5002
-lsof -i :5003
-
-# Kill the processes
+lsof -i :5001 -i :5002 -i :5003 -i :6001 -i :3000
 kill -9 <PID>
 ```
 
-### Clean Data Directory
-
-To start fresh:
+### Clean Start
 
 ```bash
-# Remove all data
+# Remove all data directories
 rm -rf data/
-
-# The directories will be recreated on startup
 ```
 
-### Logs
+### Check Logs
 
-Check the console output for detailed logs including:
-- Broker initialization
-- Topic creation
+All services output detailed logs including:
+- Broker initialization and topic creation
 - Message production/consumption
-- Replication activities
-- ISR updates
+- Replication activities and ISR updates
+- Consumer group joins, leaves, and rebalances
+- Heartbeat status and session expirations
 
 ## Architecture Details
 
@@ -497,27 +454,107 @@ Check the console output for detailed logs including:
 
 - Each partition has one leader and multiple followers
 - Only the leader handles writes (accepts new messages from producers)
-- Followers fetch data from the leader and maintain their own copy of the log
-- All replicas (leader and followers) store the complete log for durability
-- Leader tracks which followers are in-sync (ISR)
+- Followers fetch data from the leader via `/internal/replicate/{topic}/{partition}`
+- Leader tracks each follower's replicated offset in `follower_offsets` dictionary
+- Leader tracks which followers are in-sync (ISR) - replicas within 5 messages of leader LEO
+- Writes are rejected with `NotEnoughReplicasException` if ISR size < `min.insync.replicas`
 
-### High Watermark
+### High Watermark (HW)
 
-- Represents the offset up to which data has been replicated
+- Represents the **minimum** offset replicated across **all** ISR members
+- Calculated as: `HW = min(leader_LEO, follower1_offset+1, follower2_offset+1, ...)`
+- HW only advances when followers report their replication progress to the leader
 - Consumers can only read up to the high watermark
-- Ensures data consistency across replicas
+- Ensures data consistency - any message a consumer reads will survive leader failures
 
-### Partition Assignment
+### Log End Offset (LEO)
 
-- Partitions are distributed across brokers using round-robin
-- Each broker can be leader for some partitions and follower for others
-- Replication factor determines how many copies of data exist
+- The next offset to be written
+- Leader's LEO advances immediately on write
+- Follower's LEO advances on successful replication
+- HW ≤ LEO always (HW catches up as followers replicate)
 
-## Future Enhancements (Placeholders)
+### Min In-Sync Replicas
 
-The codebase includes placeholders for future features:
+- Configurable via `min_insync_replicas` in cluster config (default: 2)
+- Writes are rejected if current ISR size is less than this threshold
+- Provides durability guarantee - messages are replicated to at least N brokers before being acknowledged
+- Trade-off: higher min ISR = more durable but less available during broker failures
 
-- **Controller**: Central metadata management (currently disabled)
-- **Consumer Groups**: Coordinate multiple consumers (placeholder exists)
-- **Compression**: Message compression support
-- **Security**: Authentication and authorization
+### Consumer Group States
+
+- **Empty**: No active members
+- **PreparingRebalance**: Waiting for members to rejoin
+- **CompletingRebalance**: Distributing partition assignments
+- **Stable**: Normal operation, all members have assignments
+
+### Partition Assignment Strategies
+
+- **Range**: Assigns contiguous partitions to each consumer (default)
+- **Round-Robin**: Distributes partitions evenly across consumers
+
+### Producer Partition Selection
+
+When producing messages, the partition is determined as follows:
+
+1. **Explicit partition**: If `partition` is specified in the request, use that partition
+2. **Key-based hashing**: If a `key` is provided, use `hash(key) % num_partitions` for consistent routing
+3. **No key/partition**: Each broker only writes to partitions it leads
+
+**Important**: Each broker is the leader for specific partitions only:
+- Broker 0 (port 5001): Leader for partition 0
+- Broker 1 (port 5002): Leader for partition 1
+- Broker 2 (port 5003): Leader for partition 2
+
+To distribute messages across all partitions, you should either:
+- Provide different keys (messages with same key always go to same partition)
+- Explicitly specify different partition IDs
+- Send requests to different brokers (each broker writes to its leader partition)
+
+This is a simplification compared to real Kafka, where the client handles partition selection and routing to the correct broker transparently.
+
+### Replication Flow
+
+```
+┌─────────────────────────────────────────────────────────────────────┐
+│                        Replication Data Flow                         │
+├─────────────────────────────────────────────────────────────────────┤
+│                                                                      │
+│   1. Producer ──► Leader Broker                                      │
+│                       │                                              │
+│                       ├── Check ISR size ≥ min.insync.replicas       │
+│                       ├── append() ──► LEO advances                  │
+│                       │                                              │
+│   2. Followers periodically fetch from leader (every 1s)            │
+│                       │                                              │
+│       ┌───────────────┼───────────────┐                              │
+│       ▼               ▼               ▼                              │
+│   Follower 0      Follower 1      Follower N                        │
+│       │               │               │                              │
+│       └───────────────┴───────────────┘                              │
+│                       │                                              │
+│   3. Followers report replicated offset to leader                   │
+│                       │                                              │
+│                       ▼                                              │
+│   4. Leader updates:                                                │
+│      • follower_offsets[broker_id] = replicated_offset              │
+│      • ISR membership (add if lag ≤ 5, remove if lag > 5)           │
+│      • HW = min(all ISR offsets)                                    │
+│                                                                      │
+│   5. Consumers read up to HW (committed messages only)              │
+│                                                                      │
+└─────────────────────────────────────────────────────────────────────┘
+```
+
+### CAP Theorem Trade-offs
+
+This implementation is a **CP system** (Consistency + Partition Tolerance):
+
+- **Consistency**: Consumers only read messages up to the high watermark (minimum offset replicated to all ISR members). This guarantees that any message a consumer reads will survive leader failures.
+
+- **Partition Tolerance**: The system handles network partitions gracefully. If a broker becomes unreachable, other brokers detect the failure and elect new partition leaders.
+
+- **Availability Trade-off**:
+  - During leader election, writes to that partition are temporarily unavailable
+  - If ISR size falls below `min.insync.replicas`, writes are rejected entirely
+  - We prioritize data durability over availability

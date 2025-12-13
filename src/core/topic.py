@@ -1,5 +1,7 @@
 """Topic management."""
 
+import os
+import json
 import random
 from typing import Dict, List, Optional, Tuple
 from src.storage.partition import Partition
@@ -148,17 +150,28 @@ class Topic:
 
     def get_metadata(self) -> Dict:
         """Get topic metadata."""
+        partitions_info = {}
+        for pid in range(self.num_partitions):
+            partition_data = {
+                **self.partition_metadata.get(pid, {}),
+                'hosted': pid in self.partitions
+            }
+            # Include HW and LEO from actual partition if hosted
+            if pid in self.partitions:
+                partition = self.partitions[pid]
+                partition_data['high_watermark'] = partition.high_watermark
+                partition_data['leo'] = partition.leo
+            else:
+                partition_data['high_watermark'] = 0
+                partition_data['leo'] = 0
+
+            partitions_info[pid] = partition_data
+
         return {
             'name': self.name,
             'num_partitions': self.num_partitions,
             'replication_factor': self.replication_factor,
-            'partitions': {
-                pid: {
-                    **self.partition_metadata.get(pid, {}),
-                    'hosted': pid in self.partitions
-                }
-                for pid in range(self.num_partitions)
-            }
+            'partitions': partitions_info
         }
 
 class TopicManager:
@@ -174,6 +187,95 @@ class TopicManager:
         self.broker_id = broker_id
         self.data_dir = data_dir
         self.topics: Dict[str, Topic] = {}
+
+        # Load existing topics from disk on startup
+        self._load_existing_topics()
+
+    def _load_existing_topics(self):
+        """Load existing topics from disk on broker startup."""
+        topics_dir = os.path.join(self.data_dir, 'topics')
+        if not os.path.exists(topics_dir):
+            return
+
+        for topic_name in os.listdir(topics_dir):
+            topic_path = os.path.join(topics_dir, topic_name)
+            if not os.path.isdir(topic_path):
+                continue
+
+            # Find all partition directories
+            partition_dirs = []
+            for item in os.listdir(topic_path):
+                if item.startswith('partition_') and os.path.isdir(os.path.join(topic_path, item)):
+                    try:
+                        partition_id = int(item.split('_')[1])
+                        partition_dirs.append(partition_id)
+                    except (ValueError, IndexError):
+                        continue
+
+            if not partition_dirs:
+                continue
+
+            # Load metadata from first partition to get topic info
+            first_partition_id = min(partition_dirs)
+            metadata_path = os.path.join(
+                topic_path, f'partition_{first_partition_id}', 'metadata.json'
+            )
+
+            if not os.path.exists(metadata_path):
+                continue
+
+            try:
+                with open(metadata_path, 'r') as f:
+                    metadata = json.load(f)
+            except (json.JSONDecodeError, IOError) as e:
+                storage_logger.warning(f"Could not load metadata for {topic_name}: {e}")
+                continue
+
+            # Create Topic object
+            replicas = metadata.get('replicas', [])
+            replication_factor = len(replicas) if replicas else 1
+            num_partitions = max(partition_dirs) + 1  # Assume contiguous partitions
+
+            topic = Topic(topic_name, num_partitions, replication_factor)
+
+            # Load metadata for each partition and reconstruct partition_metadata
+            for partition_id in partition_dirs:
+                partition_metadata_path = os.path.join(
+                    topic_path, f'partition_{partition_id}', 'metadata.json'
+                )
+                if os.path.exists(partition_metadata_path):
+                    try:
+                        with open(partition_metadata_path, 'r') as f:
+                            p_metadata = json.load(f)
+                        topic.partition_metadata[partition_id] = {
+                            'leader': p_metadata.get('leader_broker'),
+                            'replicas': p_metadata.get('replicas', []),
+                            'isr': p_metadata.get('isr', [])
+                        }
+                    except (json.JSONDecodeError, IOError):
+                        continue
+
+            # Create Partition objects for partitions this broker hosts
+            for partition_id in partition_dirs:
+                if partition_id in topic.partition_metadata:
+                    p_meta = topic.partition_metadata[partition_id]
+                    if self.broker_id in p_meta.get('replicas', []):
+                        is_leader = (self.broker_id == p_meta.get('leader'))
+                        partition = Partition(
+                            topic=topic_name,
+                            partition_id=partition_id,
+                            data_dir=self.data_dir,
+                            is_leader=is_leader,
+                            leader_broker=p_meta.get('leader'),
+                            replicas=p_meta.get('replicas', [])
+                        )
+                        topic.partitions[partition_id] = partition
+
+            self.topics[topic_name] = topic
+            storage_logger.info(
+                f"Loaded existing topic {topic_name} with {len(topic.partitions)} partitions "
+                f"on broker {self.broker_id}"
+            )
 
     def create_topic(self, name: str, num_partitions: int = 1,
                     replication_factor: int = 3,

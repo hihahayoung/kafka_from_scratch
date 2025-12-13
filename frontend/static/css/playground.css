@@ -1,0 +1,328 @@
+/* Playground-specific styles */
+
+/* Topic management form */
+.topic-form {
+    background: var(--card-sectionning-background-color);
+    padding: 1rem;
+    border-radius: var(--border-radius);
+    margin-bottom: 1rem;
+}
+
+/* Producer panel */
+.producer-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1rem;
+    margin: 1rem 0;
+}
+
+.producer-item {
+    background: var(--card-sectionning-background-color);
+    padding: 1rem;
+    border-radius: var(--border-radius);
+    min-width: 200px;
+    position: relative;
+}
+
+.producer-item .producer-name {
+    font-weight: bold;
+    margin-bottom: 0.5rem;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.producer-item .producer-color {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    display: inline-block;
+}
+
+.producer-item .producer-stats {
+    font-size: 0.85rem;
+    color: var(--muted-color);
+    margin-bottom: 0.5rem;
+}
+
+.producer-item .producer-actions {
+    display: flex;
+    gap: 0.5rem;
+    margin-top: 0.5rem;
+}
+
+.producer-item .producer-actions button {
+    padding: 0.25rem 0.5rem;
+    font-size: 0.8rem;
+}
+
+.producer-item .remove-btn {
+    position: absolute;
+    top: 0.5rem;
+    right: 0.5rem;
+    background: none;
+    border: none;
+    cursor: pointer;
+    opacity: 0.5;
+    font-size: 1.2rem;
+    line-height: 1;
+}
+
+.producer-item .remove-btn:hover {
+    opacity: 1;
+    color: var(--danger-color);
+}
+
+/* Consumer group panel */
+.consumer-group-card {
+    background: var(--card-sectionning-background-color);
+    padding: 1rem;
+    border-radius: var(--border-radius);
+    margin-bottom: 1rem;
+}
+
+.consumer-group-card .group-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 0.75rem;
+}
+
+.consumer-group-card .group-name {
+    font-weight: bold;
+    font-size: 1.1rem;
+}
+
+/* Group header in card */
+.group-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 0.5rem;
+}
+
+.group-header h4 {
+    margin: 0;
+}
+
+.group-actions {
+    display: flex;
+    gap: 0.5rem;
+}
+
+.group-info {
+    margin-bottom: 0.75rem;
+    color: var(--muted-color);
+}
+
+button.outline.small {
+    padding: 0.3rem 0.6rem;
+    font-size: 0.8rem;
+}
+
+button.outline.small.danger {
+    color: var(--danger-color);
+    border-color: var(--danger-color);
+}
+
+button.outline.small.danger:hover {
+    background: var(--danger-color);
+    color: white;
+}
+
+.consumer-group-card .consumers-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+}
+
+.consumer-item {
+    background: var(--card-background-color);
+    padding: 0.75rem;
+    border-radius: var(--border-radius);
+    min-width: 160px;
+    border: 1px solid var(--muted-border-color);
+}
+
+.consumer-item .consumer-id {
+    font-weight: bold;
+    font-size: 0.9rem;
+    margin-bottom: 0.25rem;
+}
+
+.consumer-item .consumer-partitions {
+    font-size: 0.8rem;
+    color: var(--muted-color);
+}
+
+.consumer-item .partition-badge {
+    display: inline-block;
+    padding: 0.1rem 0.3rem;
+    background: var(--primary-color);
+    color: white;
+    border-radius: 3px;
+    font-size: 0.75rem;
+    margin: 0.1rem;
+}
+
+/* Message flow visualization */
+.message-flow-container {
+    position: relative;
+    background: var(--card-sectionning-background-color);
+    border-radius: var(--border-radius);
+    padding: 1rem;
+    height: 200px;
+    overflow: hidden;
+}
+
+.message-flow-container .flow-labels {
+    display: flex;
+    justify-content: space-between;
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    padding: 0.5rem 1rem;
+    font-size: 0.8rem;
+    font-weight: bold;
+    color: var(--muted-color);
+}
+
+.message-flow-container .flow-area {
+    position: absolute;
+    top: 30px;
+    bottom: 10px;
+    left: 10px;
+    right: 10px;
+}
+
+.message-flow-container .partition-lane {
+    position: absolute;
+    left: 0;
+    right: 0;
+    height: 30px;
+    background: rgba(0,0,0,0.05);
+    border-radius: 4px;
+    display: flex;
+    align-items: center;
+    padding-left: 50px;
+}
+
+.message-flow-container .partition-lane::before {
+    content: attr(data-partition);
+    position: absolute;
+    left: 10px;
+    font-size: 0.75rem;
+    font-weight: bold;
+}
+
+.message-dot {
+    position: absolute;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    transform: translateY(-50%);
+    animation: flowAcross 1.5s ease-out forwards;
+}
+
+@keyframes flowAcross {
+    0% {
+        left: 10%;
+        opacity: 1;
+    }
+    80% {
+        opacity: 1;
+    }
+    100% {
+        left: 90%;
+        opacity: 0;
+    }
+}
+
+/* Message viewer */
+.message-viewer {
+    max-height: 300px;
+    overflow-y: auto;
+}
+
+.message-entry {
+    padding: 0.5rem;
+    border-bottom: 1px solid var(--muted-border-color);
+    font-size: 0.85rem;
+}
+
+.message-entry:last-child {
+    border-bottom: none;
+}
+
+.message-entry .message-meta {
+    display: flex;
+    gap: 1rem;
+    color: var(--muted-color);
+    font-size: 0.75rem;
+    margin-bottom: 0.25rem;
+}
+
+.message-entry .message-value {
+    font-family: monospace;
+    background: var(--card-sectionning-background-color);
+    padding: 0.25rem 0.5rem;
+    border-radius: 3px;
+    word-break: break-all;
+}
+
+/* Producer colors */
+.producer-color-0 { background: #4285f4; }
+.producer-color-1 { background: #ea4335; }
+.producer-color-2 { background: #34a853; }
+.producer-color-3 { background: #fbbc04; }
+.producer-color-4 { background: #9c27b0; }
+.producer-color-5 { background: #00bcd4; }
+.producer-color-6 { background: #ff5722; }
+.producer-color-7 { background: #607d8b; }
+
+/* Empty state */
+.empty-state {
+    text-align: center;
+    padding: 2rem;
+    color: var(--muted-color);
+}
+
+/* Control buttons */
+.control-group {
+    display: flex;
+    gap: 0.5rem;
+    margin-bottom: 1rem;
+}
+
+.control-group button {
+    padding: 0.5rem 1rem;
+}
+
+/* Send message form */
+.send-message-form {
+    display: flex;
+    gap: 0.5rem;
+    align-items: flex-end;
+}
+
+.send-message-form input,
+.send-message-form select {
+    flex: 1;
+}
+
+.send-message-form button {
+    flex: 0 0 auto;
+}
+
+/* Auto-send toggle */
+.auto-send-toggle {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.85rem;
+}
+
+.auto-send-toggle input[type="checkbox"] {
+    margin: 0;
+}

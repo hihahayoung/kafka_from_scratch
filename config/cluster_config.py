@@ -9,7 +9,7 @@ class ClusterConfig:
         self.brokers = [0, 1, 2]  # 0-based broker IDs
         self.default_replication_factor = 3
         self.default_num_partitions = 1
-        self.min_insync_replicas = 2
+        self.min_insync_replicas = 2 # Minimum number of replicas that must be in sync for a partition to be considered in-sync
 
         # Controller placeholder config
         self.controller_enabled = False

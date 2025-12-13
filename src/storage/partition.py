@@ -5,7 +5,8 @@ from typing import List, Optional, Dict, Any
 from src.storage.log_segment import LogSegment
 from src.core.message import Message
 from src.utils.logger import storage_logger
-from src.utils.exceptions import NotLeaderException, OffsetOutOfRangeException
+from src.utils.exceptions import NotLeaderException, OffsetOutOfRangeException, NotEnoughReplicasException
+from config.cluster_config import CLUSTER_CONFIG
 
 class Partition:
     """Partition with replication support."""
@@ -39,6 +40,7 @@ class Partition:
         self.high_watermark = 0
         self.leo = 0  # Log End Offset
         self.isr = self.replicas.copy() if self.replicas else []  # Initially all replicas are in sync
+        self.follower_offsets: Dict[int, int] = {}  # Track each follower's replicated offset
 
         self._ensure_directory()
         self._load_metadata()
@@ -108,12 +110,20 @@ class Partition:
             )
 
         with self.lock:
+            # Check if we have enough in-sync replicas
+            if len(self.isr) < CLUSTER_CONFIG.min_insync_replicas:
+                raise NotEnoughReplicasException(
+                    f"Cannot append to partition {self.partition_id}. "
+                    f"ISR size ({len(self.isr)}) is less than min.insync.replicas "
+                    f"({CLUSTER_CONFIG.min_insync_replicas}). ISR: {self.isr}"
+                )
             offset = self.log_segment.append(message)
             self.leo = offset + 1
 
-            # Update high watermark (for now, immediately commit)
-            # In a real system, this would wait for ISR confirmation
-            self.high_watermark = self.leo
+            # HW is NOT immediately advanced - it will be updated when
+            # followers report their replication progress via update_isr()
+            # This ensures consumers only read fully replicated messages
+            self._update_high_watermark()
 
             self._save_metadata()
             storage_logger.info(
@@ -181,6 +191,9 @@ class Partition:
             return
 
         with self.lock:
+            # Track this follower's replicated offset
+            self.follower_offsets[broker_id] = replicated_offset
+
             # Add to ISR if caught up (within acceptable lag)
             lag = self.leo - replicated_offset
             if lag <= 5:  # Acceptable lag of 5 messages
@@ -200,14 +213,53 @@ class Partition:
             self._save_metadata()
 
     def _update_high_watermark(self):
-        """Update high watermark based on ISR."""
-        if not self.isr:
-            # If no followers in ISR, HW = LEO (leader only)
+        """Update high watermark based on ISR offsets.
+
+        HW = minimum offset that all ISR members have replicated.
+        This ensures consumers only read fully replicated (committed) messages.
+        """
+        if not self.isr or len(self.isr) <= 1:
+            # Only leader in ISR (or empty ISR), HW = LEO
             self.high_watermark = self.leo
         else:
-            # In a real system, we'd track each ISR member's offset
-            # For simplicity, we'll advance HW when ISR is healthy
-            self.high_watermark = self.leo
+            # Collect offsets from all ISR members
+            isr_offsets = []
+            for broker_id in self.isr:
+                if broker_id == self.leader_broker:
+                    # Leader's offset is LEO
+                    isr_offsets.append(self.leo)
+                else:
+                    # Follower's offset from tracking
+                    offset = self.follower_offsets.get(broker_id, 0)
+                    isr_offsets.append(offset + 1)  # +1 because follower reports last replicated offset
+
+            # HW = minimum offset across all ISR members
+            new_hw = min(isr_offsets)
+            if new_hw > self.high_watermark:
+                self.high_watermark = new_hw
+                storage_logger.debug(
+                    f"Updated HW to {self.high_watermark} for {self.topic}/{self.partition_id}. "
+                    f"ISR offsets: {isr_offsets}"
+                )
+
+    def update_high_watermark_from_leader(self, leader_hw: int):
+        """Update high watermark from leader (follower only).
+
+        Args:
+            leader_hw: High watermark from the leader
+        """
+        if self.is_leader:
+            return  # Leaders don't update HW from external sources
+
+        with self.lock:
+            # Follower's HW cannot exceed its own LEO
+            new_hw = min(leader_hw, self.leo)
+            if new_hw > self.high_watermark:
+                self.high_watermark = new_hw
+                self._save_metadata()
+                storage_logger.debug(
+                    f"Follower updated HW to {self.high_watermark} for {self.topic}/{self.partition_id}"
+                )
 
     def get_replication_data(self, from_offset: int) -> List[Dict[str, Any]]:
         """Get data for replication starting from given offset.

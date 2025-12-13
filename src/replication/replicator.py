@@ -64,8 +64,13 @@ class ReplicationManager:
             partition_id: Partition ID
             partition_obj: Partition object
         """
-        fetch_offset = 0
+        # Start from the partition's current LEO (handles broker restart recovery)
+        fetch_offset = partition_obj.leo
         leader_url = self.broker_urls[partition_obj.leader_broker]
+
+        replication_logger.info(
+            f"Starting follower fetch loop for {topic}/{partition_id} from offset {fetch_offset}"
+        )
 
         while not self.stop_replication:
             try:
@@ -78,11 +83,15 @@ class ReplicationManager:
                 if response.status_code == 200:
                     data = response.json()
                     messages = data.get('messages', [])
+                    leader_hw = data.get('high_watermark', 0)
 
                     if messages:
                         # Apply replicated data
                         last_offset = partition_obj.apply_replicated_data(messages)
                         fetch_offset = last_offset + 1
+
+                        # Update follower's high watermark from leader
+                        partition_obj.update_high_watermark_from_leader(leader_hw)
 
                         # Report progress to leader
                         requests.post(
@@ -95,8 +104,11 @@ class ReplicationManager:
 
                         replication_logger.debug(
                             f"Replicated {len(messages)} messages for {topic}/{partition_id}, "
-                            f"last offset: {last_offset}"
+                            f"last offset: {last_offset}, HW: {leader_hw}"
                         )
+                    else:
+                        # Even if no new messages, update high watermark from leader
+                        partition_obj.update_high_watermark_from_leader(leader_hw)
 
                 # Sleep before next fetch
                 time.sleep(1)

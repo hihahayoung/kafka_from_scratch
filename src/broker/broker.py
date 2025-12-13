@@ -5,6 +5,7 @@ from typing import Dict, List, Optional, Any
 from src.core.topic import TopicManager
 from src.core.message import Message
 from src.replication.replicator import ReplicationManager
+from src.broker.offset_store import OffsetStore
 from src.utils.logger import broker_logger
 from src.utils.exceptions import TopicNotFoundException, PartitionNotFoundException
 from config.broker_config import BrokerConfig
@@ -32,8 +33,88 @@ class Broker:
             self.broker_id,
             CLUSTER_CONFIG.get_broker_urls()
         )
+        self.offset_store = OffsetStore(self.data_dir)
+
+        # Sync leadership state from other brokers (in case leadership changed while we were down)
+        self._sync_leadership_from_cluster()
+
+        # Start replication for any existing topics loaded from disk
+        self._start_replication_for_existing_topics()
 
         broker_logger.info(f"Initialized broker {self.broker_id} on port {config.port}")
+
+    def _sync_leadership_from_cluster(self):
+        """Sync leadership state from other brokers in the cluster.
+
+        When a broker restarts, it may have stale leadership information.
+        This method queries other brokers to get the current leader for each partition.
+        """
+        import requests
+
+        for topic_name in self.topic_manager.list_topics():
+            topic = self.topic_manager.get_topic(topic_name)
+            if not topic:
+                continue
+
+            for partition in topic.get_all_partitions():
+                # Query other brokers to find the current leader
+                for other_broker_id in CLUSTER_CONFIG.brokers:
+                    if other_broker_id == self.broker_id:
+                        continue
+
+                    try:
+                        broker_url = f"http://localhost:{5001 + other_broker_id}"
+                        response = requests.get(
+                            f"{broker_url}/api/v1/topics/{topic_name}",
+                            timeout=2
+                        )
+
+                        if response.status_code == 200:
+                            topic_data = response.json()
+                            partitions_info = topic_data.get('partitions', {})
+
+                            # Get partition info (keys might be strings from JSON)
+                            part_info = partitions_info.get(str(partition.partition_id)) or \
+                                       partitions_info.get(partition.partition_id)
+
+                            if part_info:
+                                current_leader = part_info.get('leader')
+                                if current_leader is not None and current_leader != partition.leader_broker:
+                                    broker_logger.info(
+                                        f"Leadership changed for {topic_name}/{partition.partition_id}: "
+                                        f"was {partition.leader_broker}, now {current_leader}"
+                                    )
+                                    # Update our local state
+                                    partition.leader_broker = current_leader
+                                    partition.is_leader = (current_leader == self.broker_id)
+                                    partition._save_metadata()
+
+                                    # Update topic metadata
+                                    if partition.partition_id in topic.partition_metadata:
+                                        topic.partition_metadata[partition.partition_id]['leader'] = current_leader
+
+                            # Found valid response, no need to query other brokers
+                            break
+
+                    except Exception as e:
+                        broker_logger.debug(
+                            f"Could not query broker {other_broker_id} for leadership info: {e}"
+                        )
+                        continue
+
+    def _start_replication_for_existing_topics(self):
+        """Start replication threads for topics loaded from disk on broker restart."""
+        for topic_name in self.topic_manager.list_topics():
+            topic = self.topic_manager.get_topic(topic_name)
+            if topic:
+                for partition in topic.get_all_partitions():
+                    self.replication_manager.start_replication(
+                        topic_name, partition.partition_id, partition, partition.is_leader
+                    )
+                    broker_logger.info(
+                        f"Started replication for existing partition {topic_name}/{partition.partition_id} "
+                        f"(leader: {partition.is_leader}, LEO: {partition.leo})"
+                    )
 
     def create_topic(self, name: str, num_partitions: int = 1,
                     replication_factor: int = 3) -> Dict[str, Any]:
@@ -119,7 +200,7 @@ class Broker:
             broker_logger.info(f"Topic {name} already exists on broker {self.broker_id}")
             return existing_topic.get_metadata()
 
-        # Create topic with given assignments
+        # Create topic with given partition assignments
         topic = self.topic_manager.create_topic_with_assignments(
             name, num_partitions, replication_factor,
             partition_assignments, CLUSTER_CONFIG.brokers
@@ -255,6 +336,8 @@ class Broker:
             'high_watermark': partition.high_watermark
         }
 
+
+    # Handle replica fetch request from follower (leader only)
     def handle_replica_fetch(self, topic_name: str, partition_id: int,
                             from_offset: int) -> Dict[str, Any]:
         """Handle replica fetch request from follower.
@@ -279,6 +362,7 @@ class Broker:
             topic_name, partition_id, partition, from_offset
         )
 
+    # Update ISR based on follower progress (leader only)
     def update_isr(self, topic_name: str, partition_id: int,
                   broker_id: int, replicated_offset: int):
         """Update ISR for a partition.
@@ -390,7 +474,7 @@ class Broker:
                     # Check if the leader broker is responding
                     try:
                         broker_url = f"http://localhost:{5001 + current_leader}"
-                        response = requests.get(f"{broker_url}/internal/check-health", timeout=1)
+                        response = requests.get(f"{broker_url}/internal/check-health", timeout=2)
                         if response.status_code == 200:
                             leader_alive = True
                     except:
@@ -446,7 +530,7 @@ class Broker:
                             # Check if another candidate is alive
                             try:
                                 broker_url = f"http://localhost:{5001 + candidate}"
-                                response = requests.get(f"{broker_url}/internal/check-health", timeout=1)
+                                response = requests.get(f"{broker_url}/internal/check-health", timeout=2)
                                 if response.status_code == 200:
                                     # Let this candidate become leader
                                     break
@@ -457,3 +541,54 @@ class Broker:
         """Shutdown the broker."""
         self.replication_manager.stop()
         broker_logger.info(f"Broker {self.broker_id} shutting down")
+
+    # Consumer Group Offset Methods
+    def commit_offsets(self, group_id: str, offsets: Dict[str, Dict[int, int]]) -> None:
+        """Commit offsets for a consumer group.
+
+        Args:
+            group_id: Consumer group ID
+            offsets: Dict of topic -> partition -> offset
+        """
+        self.offset_store.commit_batch(group_id, offsets)
+        broker_logger.info(f"Committed offsets for group {group_id}")
+
+    def fetch_all_offsets(self, group_id: str) -> Dict[str, Dict[int, int]]:
+        """Fetch all committed offsets for a group.
+
+        Args:
+            group_id: Consumer group ID
+
+        Returns:
+            Dict of topic -> partition -> offset
+        """
+        return self.offset_store.fetch_all(group_id)
+
+    def fetch_offsets_for_topics(self, group_id: str, topics: List[str]) -> Dict[str, Dict[int, int]]:
+        """Fetch committed offsets for specific topics.
+
+        Args:
+            group_id: Consumer group ID
+            topics: List of topic names
+
+        Returns:
+            Dict of topic -> partition -> offset
+        """
+        return self.offset_store.fetch_for_topics(group_id, topics)
+
+    def delete_group_offsets(self, group_id: str) -> None:
+        """Delete all offsets for a consumer group.
+
+        Args:
+            group_id: Consumer group ID
+        """
+        self.offset_store.delete_group(group_id)
+        broker_logger.info(f"Deleted offsets for group {group_id}")
+
+    def list_consumer_groups(self) -> List[str]:
+        """List all consumer groups with stored offsets.
+
+        Returns:
+            List of group IDs
+        """
+        return self.offset_store.list_groups()

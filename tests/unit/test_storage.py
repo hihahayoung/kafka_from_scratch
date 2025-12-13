@@ -117,7 +117,13 @@ class TestPartition:
         for i in range(5):
             partition.append(Message(value=f"value-{i}"))
 
-        # Read messages
+        # Simulate followers reporting replication progress
+        # This advances the high watermark so consumers can read
+        for broker_id in partition.replicas:
+            if broker_id != partition.leader_broker:
+                partition.update_isr(broker_id, 4)  # Followers replicated up to offset 4
+
+        # Read messages (now HW should be advanced)
         messages = partition.read(start_offset=0, max_messages=3)
         assert len(messages) == 3
         assert messages[0].value == "value-0"
@@ -154,17 +160,35 @@ class TestPartition:
 
     def test_update_isr(self, partition):
         """Test updating ISR."""
-        # Initially only leader in ISR
-        assert partition.isr == []
+        # Initially all replicas are in ISR (0, 1, 2 from fixture)
+        assert partition.isr == [0, 1, 2]
 
-        # Simulate follower catching up
-        partition.update_isr(broker_id=2, replicated_offset=0)
+        # Simulate a new follower (broker 3) catching up
+        partition.replicas.append(3)
+        partition.update_isr(broker_id=3, replicated_offset=0)
+        assert 3 in partition.isr
+
+        # Simulate follower falling behind (lag > 5)
+        partition.leo = 10
+        partition.update_isr(broker_id=3, replicated_offset=2)
+        assert 3 not in partition.isr
+
+    def test_isr_removal_on_high_lag(self, partition):
+        """Test that followers are removed from ISR when lagging."""
+        # All replicas in ISR initially
+        assert 1 in partition.isr
         assert 2 in partition.isr
 
-        # Simulate follower falling behind
-        partition.leo = 10
-        partition.update_isr(broker_id=2, replicated_offset=2)
-        assert 2 not in partition.isr
+        # Simulate messages being written, increasing LEO
+        partition.leo = 20
+
+        # Broker 1 reports replicated offset with high lag (> 5)
+        partition.update_isr(broker_id=1, replicated_offset=10)
+        assert 1 not in partition.isr
+
+        # Broker 2 reports replicated offset within acceptable lag (<= 5)
+        partition.update_isr(broker_id=2, replicated_offset=18)
+        assert 2 in partition.isr
 
     def test_get_replication_data(self, partition):
         """Test getting replication data."""
